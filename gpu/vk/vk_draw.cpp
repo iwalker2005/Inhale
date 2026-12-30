@@ -3331,6 +3331,10 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
     // (a record with variant 0 and no answers or questions stands for the variant nothing bound makes: a list converted from records
     // that hold no texture answers has those; a program without textures has variant 0 already, and is found as it is)
     const auto plain = [](const StateRec& r) { return !r.variant && !r.nanswers && !r.nquestions; };
+    // (inhale) Overflowing texture questions leave only the original variant in the list.
+    const auto recover = [](const StateRec& r) {
+        return r.variant && !r.nanswers && !r.nquestions && !r.mesh && r.code[0] && r.code[1] && !r.code[2] && !r.code[3];
+    };
     std::vector<size_t> variant_of;   // (a record of each variant the cache lacks)
     size_t plain_wanted = 0;
     {
@@ -3378,6 +3382,9 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
     std::unordered_map<uint64_t, const Program*> plain_of;   // (by program key: the variant nothing bound makes)
     for (size_t i = 0; i < variant_of.size(); i++)
         if (made_plain[i]) plain_of.emplace(want[rec_program[variant_of[i]]].key, made_plain[i]);
+    // (inhale) Give complete records (including the player's) priority. Only try an incomplete
+    // record still missing after all translators have joined, at most once per program and variant.
+    std::set<std::pair<uint64_t, uint64_t>> tried;
     size_t noted_n = 0, no_variant = 0, noted_mesh = 0, noted_fallback = 0, noted_plain = 0, added = 0;
     auto s = std::make_unique<NvnState>();
     for (size_t i = 0; i < recs.size(); i++) {
@@ -3389,6 +3396,10 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
             const auto it = plain_of.find(key);
             p = it != plain_of.end() ? it->second : program_find_plain(key);
             noted_plain += p != nullptr;
+        }
+        if (!p && recover(r) && tried.emplace(key, r.variant).second) {  // (inhale)
+            p = seed_integer_variant_of(r.code, r.vattr, r.color_types, r.variant);
+            if (p) variants_made++;
         }
         if (!p) {
             no_variant++;
@@ -3413,7 +3424,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
     logf("vk: state list: %zu pipelines (%zu shipped, version %d), %zu programs (%zu translated now, %zu with stages not in the seed), "
          "%zu variants by their textures (%zu made), %zu by nothing bound (%zu made), %zu noted (%zu native mesh, %zu mesh fallback, "
          "%zu by nothing bound), %zu whose program variant was not made, in %.1f s", recs.size(), shipped, shipped_version, want.size(),
-         made.load(), missing.load(), variant_of.size() - plain_wanted, variants_made.load(), plain_wanted, plain_of.size(), noted_n,
+         made.load(), missing.load(), variant_of.size() - plain_wanted + tried.size(), variants_made.load(), plain_wanted, plain_of.size(), noted_n,
          noted_mesh, noted_fallback, noted_plain, no_variant, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     // (longshot, ported from Hookshot 0824d761, NotRexed) Only new notes take the marker that every note's pipeline is in the
     // pipeline cache (precompile_covers_notes): they are added here without their pipelines, and precompile_run builds them. It
